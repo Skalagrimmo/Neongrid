@@ -39,7 +39,8 @@ class DataRepositoryTest {
             inventoryDao = appDatabase.inventoryDao(),
             skillDao = appDatabase.skillDao(),
             saveStateDao = gameDatabase.saveStateDao(),
-            statusEffectDao = appDatabase.statusEffectDao()
+            statusEffectDao = appDatabase.statusEffectDao(),
+            unlockedSkillDao = appDatabase.unlockedSkillDao()
         )
     }
 

@@ -104,12 +104,12 @@ class MovementSystem(private val levelManager: LevelManager) {
                 result.moved = result.moved || subDx != 0f || subDy != 0f
             } else {
                 // Try sliding on X axis
-                if (!checkCollisionAt(nextX, currY, currentZLevel)) {
+                if (subDx != 0f && !checkCollisionAt(nextX, currY, currentZLevel)) {
                     currX = nextX
                     result.moved = true
                 }
                 // Try sliding on Y axis
-                else if (!checkCollisionAt(currX, nextY, currentZLevel)) {
+                else if (subDy != 0f && !checkCollisionAt(currX, nextY, currentZLevel)) {
                     currY = nextY
                     result.moved = true
                 }
