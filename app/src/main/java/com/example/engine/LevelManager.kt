@@ -141,6 +141,12 @@ class LevelManager(val mapSize: Int = 35) {
         mezGrid[14][12] = TileType.TERMINAL
 
         mezGrid[5][5] = TileType.BARREL_EXPLOSIVE
+        // Connect the southeast rooftop to the central walkway and the street access.
+        for (y in 6..22) mezGrid[25][y] = TileType.GRID_ROAD
+        for (x in 15..25) mezGrid[x][15] = TileType.GRID_ROAD
+        mezGrid[25][4] = TileType.LADDER_DOWN
+        mezGrid[25][25] = TileType.LADDER_DOWN
+        mezGrid[15][15] = TileType.LADDER_DOWN
 
         gameLevels[2] = GameLevelMap(2, "Z=2 MEZZANINE DECK", size, size, mezGrid)
 
@@ -170,6 +176,44 @@ class LevelManager(val mapSize: Int = 35) {
         skyGrid[8][22] = TileType.BARREL_EXPLOSIVE
 
         gameLevels[3] = GameLevelMap(3, "Z=3 SKY PORTAL APEX", size, size, skyGrid)
+    }
+
+    // Record changed tiles only; base maps are deterministic.
+    fun serializeChanges(): String = gameLevels.toSortedMap().entries.flatMap { (z, map) ->
+        map.changes().entries.map { (p, type) -> "$z,${p.first},${p.second},${type.name}" }
+    }.joinToString(";")
+
+    fun restoreChanges(serialized: String) {
+        for (entry in serialized.split(';')) {
+            val fields = entry.split(',')
+            if (fields.size != 4) continue
+            val z = fields[0].toIntOrNull() ?: continue
+            val x = fields[1].toIntOrNull() ?: continue
+            val y = fields[2].toIntOrNull() ?: continue
+            val tile = runCatching { TileType.valueOf(fields[3]) }.getOrNull() ?: continue
+            if (tile != TileType.FLOOR) continue
+            val map = getLevelMap(z) ?: continue
+            if (map.getTile(x,y) in listOf(TileType.LASER_GRID, TileType.TERMINAL, TileType.BARREL_EXPLOSIVE)) {
+                map.setTile(x,y,tile)
+            }
+        }
+    }
+
+    /** One terminal, one objective. Open adjacent gates and the terminal's own tile. */
+    fun hackTerminal(position: GridPos): Int? {
+        val map = getLevelMap(position.z) ?: return null
+        if (map.getTile(position.x, position.y) != TileType.TERMINAL) return null
+        map.setTile(position.x, position.y, TileType.FLOOR)
+        var opened = 0
+        for (dx in -1..1) for (dy in -1..1) {
+            val x = position.x + dx
+            val y = position.y + dy
+            if (map.getTile(x,y) == TileType.LASER_GRID) {
+                map.setTile(x,y,TileType.FLOOR)
+                opened++
+            }
+        }
+        return opened
     }
 
     fun updateExploration(

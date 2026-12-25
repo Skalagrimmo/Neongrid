@@ -3,6 +3,7 @@ package com.example.engine
 import com.example.model.*
 import com.example.ui.AudioManager
 import kotlin.math.sqrt
+import kotlin.math.ceil
 
 class MovementSystem(private val levelManager: LevelManager) {
 
@@ -69,20 +70,22 @@ class MovementSystem(private val levelManager: LevelManager) {
         noiseRipples: MutableList<NoiseRipple>
     ): MoveResult {
         val result = MoveResult()
-        if (dx == 0f && dy == 0f) return result
+        if (!dx.isFinite() || !dy.isFinite() || (dx == 0f && dy == 0f)) return result
 
         val d = sqrt(dx * dx + dy * dy)
+        if (!d.isFinite()) return result
         if (d > 0.001f) {
             result.lastMoveX = dx / d
             result.lastMoveY = dy / d
         }
 
         val speed = player.getSpeed()
-        val totalDistX = dx * speed
-        val totalDistY = dy * speed
+        val scale = if (d > 3f) 3f / d else 1f
+        val totalDistX = dx * scale * speed
+        val totalDistY = dy * scale * speed
 
         // Multi-substep movement for smooth collision and wall sliding
-        val steps = 3
+        val steps = ceil(sqrt(totalDistX * totalDistX + totalDistY * totalDistY) / 0.10f).toInt().coerceAtLeast(1)
         val subDx = totalDistX / steps
         val subDy = totalDistY / steps
 
@@ -98,15 +101,15 @@ class MovementSystem(private val levelManager: LevelManager) {
             if (!checkCollisionAt(nextX, nextY, currentZLevel)) {
                 currX = nextX
                 currY = nextY
-                result.moved = true
+                result.moved = result.moved || subDx != 0f || subDy != 0f
             } else {
                 // Try sliding on X axis
-                if (!checkCollisionAt(nextX, currY, currentZLevel)) {
+                if (subDx != 0f && !checkCollisionAt(nextX, currY, currentZLevel)) {
                     currX = nextX
                     result.moved = true
                 }
                 // Try sliding on Y axis
-                else if (!checkCollisionAt(currX, nextY, currentZLevel)) {
+                else if (subDy != 0f && !checkCollisionAt(currX, nextY, currentZLevel)) {
                     currY = nextY
                     result.moved = true
                 }

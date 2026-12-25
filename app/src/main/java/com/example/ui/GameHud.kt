@@ -69,7 +69,7 @@ fun GameHud(
 
     val levelMap = viewModel.gameLevels[currentZ]
     val currentTile = levelMap?.getTile(player.pos.x.toInt(), player.pos.y.toInt())
-    val isNearInteractable = currentTile == TileType.LADDER_UP || currentTile == TileType.LADDER_DOWN || run {
+    val isNearInteractable = currentTile == TileType.EXIT_PORTAL || currentTile == TileType.LADDER_UP || currentTile == TileType.LADDER_DOWN || run {
         var near = false
         val px = player.pos.x.toInt()
         val py = player.pos.y.toInt()
@@ -77,7 +77,7 @@ fun GameHud(
             for (dx in -1..1) {
                 for (dy in -1..1) {
                     val tile = levelMap.getTile(px + dx, py + dy)
-                    if (tile == TileType.TERMINAL || tile == TileType.BARREL_EXPLOSIVE) {
+                    if (tile == TileType.TERMINAL || tile == TileType.BARREL_EXPLOSIVE || tile == TileType.EXIT_PORTAL) {
                         near = true
                     }
                 }

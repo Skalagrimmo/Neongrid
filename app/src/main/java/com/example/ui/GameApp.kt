@@ -42,8 +42,7 @@ fun GameApp(
                     GameMenuScreen(
                         viewModel = viewModel,
                         onStartNewGame = {
-                            viewModel.resetGameEntities()
-                            viewModel.changeScreen(GameViewModel.Screen.PLAY)
+                            viewModel.startNewRun()
                         },
                         onLoadGame = {
                             viewModel.changeScreen(GameViewModel.Screen.PLAY)
@@ -79,8 +78,8 @@ fun GameApp(
                         // Stealth & Visual Radar Overlay
                         val player = viewModel.player
                         val enemies = viewModel.enemies
-                        val overlayData = remember(enemies, player.pos, player.isSneaking) {
-                            val activeLevelEnemies = enemies.filter { abs(it.pos.z - player.pos.z) < 0.5f }
+                        val overlayData = remember(viewModel.gameTick, player.pos.x, player.pos.y, player.isSneaking) {
+                            val activeLevelEnemies = enemies.filter { !it.isDead && abs(it.pos.z - player.pos.z) < 0.5f }
                             val closestDist = activeLevelEnemies.minOfOrNull { it.pos.distanceTo(player.pos) } ?: 999f
                             val proximity = (1.0f - (closestDist / 12f)).coerceIn(0f, 1f)
                             val stealth = if (player.isSneaking) 0.85f else 0.45f
@@ -152,6 +151,7 @@ fun GameApp(
                                     Button(
                                         onClick = {
                                             viewModel.resetGameEntities()
+                                            viewModel.saveGameProgress()
                                             viewModel.changeScreen(GameViewModel.Screen.PLAY)
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = ImmersiveRed),

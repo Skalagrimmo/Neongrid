@@ -41,14 +41,14 @@ See [`docs/adr/0001-persistence-boundary.md`](docs/adr/0001-persistence-boundary
 
 ## Build and test
 
-The repository currently does not include a Gradle wrapper, so use a locally installed Gradle distribution that is compatible with the configured Android Gradle Plugin and Kotlin versions.
+The pinned Gradle wrapper and Android CI build an offline debug APK with JDK 21. No Firebase configuration or private keystore is required.
 
 Useful checks:
 
 ```bash
-gradle testDebugUnitTest
-gradle lintDebug
-gradle assembleDebug
+./gradlew testDebugUnitTest
+./gradlew lintDebug
+./gradlew assembleDebug
 ```
 
 If these fail during Gradle configuration, first verify the local JDK, Android SDK, Gradle, and Android Gradle Plugin compatibility.

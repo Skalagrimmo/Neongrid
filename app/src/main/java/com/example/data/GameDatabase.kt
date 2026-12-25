@@ -35,7 +35,8 @@ data class PlayerSaveState(
     val inventoryEquipmentIdsString: String = "nano_blade,force_shield,targeting_chip",
     val inventoryHealthPacks: Int = 2,
     val inventoryEnergyCells: Int = 2,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "''") val mapChanges: String = ""
 )
 
 @Dao
@@ -58,7 +59,7 @@ interface PlayerSaveStateDao {
         UnlockedSkillEntity::class,
         CustomLoadoutEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class GameDatabase : RoomDatabase() {
@@ -79,6 +80,11 @@ abstract class GameDatabase : RoomDatabase() {
                     GameDatabase::class.java,
                     "neongrid_rpg_db"
                 )
+                .addMigrations(object : androidx.room.migration.Migration(5, 6) {
+                    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL("ALTER TABLE player_save_state ADD COLUMN mapChanges TEXT NOT NULL DEFAULT ''")
+                    }
+                })
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
                 INSTANCE = instance

@@ -357,13 +357,24 @@ class GameLevelMap(
     val height: Int,
     val grid: Array<Array<TileType>>
 ) {
+    private val changedTiles = mutableMapOf<Pair<Int, Int>, TileType>()
+    var revision: Long = 0
+        private set
+
+    fun changes(): Map<Pair<Int, Int>, TileType> = changedTiles.toMap()
+
+    fun detachedCopy(): GameLevelMap = GameLevelMap(zLevel, name, width, height,
+        Array(width) { x -> grid[x].clone() })
+
     fun getTile(x: Int, y: Int): TileType {
         if (x !in 0 until width || y !in 0 until height) return TileType.EMPTY
         return grid[x][y]
     }
     fun setTile(x: Int, y: Int, tile: TileType) {
-        if (x in 0 until width && y in 0 until height) {
+        if (x in 0 until width && y in 0 until height && grid[x][y] != tile) {
             grid[x][y] = tile
+            changedTiles[Pair(x,y)] = tile
+            revision++
         }
     }
 }

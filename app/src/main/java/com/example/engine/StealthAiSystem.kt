@@ -43,7 +43,7 @@ class StealthAiSystem(
             val ty = currY.toInt()
 
             val tile = levelMap.getTile(tx, ty)
-            if (tile == TileType.WALL || tile == TileType.BARREL_EXPLOSIVE) {
+            if (!tile.isWalkable) {
                 return false
             }
         }
@@ -155,7 +155,7 @@ class StealthAiSystem(
             }
         }
 
-        if (!found) return listOf(target)
+        if (!found) return emptyList()
 
         val path = mutableListOf<Point3D>()
         var curr: Pair<Int, Int>? = targetPair
@@ -176,9 +176,9 @@ class StealthAiSystem(
         onPlayerDamaged: (Float) -> Unit
     ) {
         for (enemy in enemies) {
-            if (enemy.isDead) continue
+            if (enemy.isDead || enemy.pos.z.toInt() != currentZLevel || player.health <= 0f) continue
 
-            if (enemy.attackCooldown > 0) enemy.attackCooldown--
+            if (enemy.attackCooldown > 0) enemy.attackCooldown = (enemy.attackCooldown - (dt * 1000f).roundToInt()).coerceAtLeast(0)
 
             if (enemy.pos.z.toInt() == currentZLevel) {
                 // Ensure patrol waypoints exist
@@ -248,7 +248,7 @@ class StealthAiSystem(
                 for (ripple in noiseRipples) {
                     if (ripple.pos.z.toInt() == enemy.pos.z.toInt()) {
                         val dToRipple = enemy.pos.distanceTo(ripple.pos)
-                        if (dToRipple <= ripple.radius && enemy.alertState != AlertState.ALERTED) {
+                        if (dToRipple <= ripple.radius && enemy.alertState == AlertState.PATROLLING) {
                             enemy.alertState = AlertState.SUSPICIOUS
                             enemy.alertMeter = max(enemy.alertMeter, 40f)
                             enemy.lastKnownPlayerPos = ripple.pos.copy()
@@ -260,16 +260,17 @@ class StealthAiSystem(
                     }
                 }
 
+                val clearShot = levelMap == null || hasLineOfSight(enemy.pos, player.pos, levelMap)
                 // Melee or ranged attack execution
-                if (enemy.alertState == AlertState.ALERTED && dist < 1.5f && enemy.attackCooldown <= 0) {
+                if (clearShot && enemy.alertState == AlertState.ALERTED && dist < 1.5f && enemy.attackCooldown <= 0) {
                     val damage = 15f
-                    enemy.attackCooldown = 50
+                    enemy.attackCooldown = 833
                     AudioManager.playAttack()
                     log("DAMAGE! MELEE HIT FROM ${enemy.name}: -15HP")
                     onPlayerDamaged(damage)
-                } else if (enemy.alertState == AlertState.ALERTED && dist in 1.5f..6.5f && enemy.attackCooldown <= 0 && enemy.type == "SentryDrone") {
+                } else if (clearShot && enemy.alertState == AlertState.ALERTED && dist in 1.5f..6.5f && enemy.attackCooldown <= 0 && enemy.type == "SentryDrone") {
                     val damage = 10f
-                    enemy.attackCooldown = 75
+                    enemy.attackCooldown = 1250
                     AudioManager.playLaser()
                     log("DAMAGE! PULSE SHOT BY ${enemy.name}: -10HP")
                     onPlayerDamaged(damage)
@@ -306,6 +307,32 @@ class StealthAiSystem(
         return true
     }
 
+    private fun moveEnemy(enemy: Enemy, dx: Float, dy: Float, distance: Float, step: Float, map: GameLevelMap?) {
+        val amount = minOf(step, distance)
+        var nx = enemy.pos.x + dx / distance * amount
+        var ny = enemy.pos.y + dy / distance * amount
+        if (map != null && !map.getTile(nx.toInt(),ny.toInt()).isWalkable) {
+            val goal = Point3D(enemy.pos.x+dx,enemy.pos.y+dy,enemy.pos.z)
+            if (enemy.currentPath.lastOrNull()?.let { it.x.toInt()==goal.x.toInt() && it.y.toInt()==goal.y.toInt() } != true) {
+                enemy.currentPath = findGridPath(enemy.pos, goal, map)
+                enemy.pathIndex = 0
+            }
+            var next = enemy.currentPath.getOrNull(enemy.pathIndex) ?: return
+            if (enemy.pos.distanceTo(next) < 0.12f) {
+                enemy.pathIndex++
+                next = enemy.currentPath.getOrNull(enemy.pathIndex) ?: return
+            }
+            val d = enemy.pos.distanceTo(next)
+            if (d < 0.001f) return
+            nx = enemy.pos.x + (next.x-enemy.pos.x)/d * minOf(step,d)
+            ny = enemy.pos.y + (next.y-enemy.pos.y)/d * minOf(step,d)
+            if (!map.getTile(nx.toInt(),ny.toInt()).isWalkable) return
+        }
+        enemy.directionAngle = atan2(ny-enemy.pos.y,nx-enemy.pos.x)
+        enemy.pos.x = nx
+        enemy.pos.y = ny
+    }
+
     private fun updateEnemyMovement(enemy: Enemy, player: Player, dt: Float, levelMap: GameLevelMap? = null) {
         val speed = when (enemy.alertState) {
             AlertState.PATROLLING -> 1.0f
@@ -335,9 +362,7 @@ class StealthAiSystem(
                     val d = sqrt(dx * dx + dy * dy)
 
                     if (d > 0.2f) {
-                        enemy.pos.x += (dx / d) * speed * dt
-                        enemy.pos.y += (dy / d) * speed * dt
-                        enemy.directionAngle = atan2(dy, dx)
+                        moveEnemy(enemy, dx, dy, d, speed * dt, levelMap)
                     } else if (activeWaypoints.isNotEmpty()) {
                         enemy.isSearching = true
                         enemy.pauseTimer = 2.0f
@@ -366,9 +391,7 @@ class StealthAiSystem(
                     val d = sqrt(dx * dx + dy * dy)
 
                     if (d > 0.2f) {
-                        enemy.pos.x += (dx / d) * speed * dt
-                        enemy.pos.y += (dy / d) * speed * dt
-                        enemy.directionAngle = atan2(dy, dx)
+                        moveEnemy(enemy, dx, dy, d, speed * dt, levelMap)
                     } else {
                         enemy.isSearching = true
                         enemy.suspicionTimer = 4.0f
@@ -393,9 +416,7 @@ class StealthAiSystem(
                     val d = sqrt(dx * dx + dy * dy)
 
                     if (d > 0.15f) {
-                        enemy.pos.x += (dx / d) * speed * dt
-                        enemy.pos.y += (dy / d) * speed * dt
-                        enemy.directionAngle = atan2(dy, dx)
+                        moveEnemy(enemy, dx, dy, d, speed * dt, levelMap)
                     }
                 } else {
                     val target = enemy.lastKnownPlayerPos ?: enemy.pos
@@ -404,9 +425,7 @@ class StealthAiSystem(
                     val d = sqrt(dx * dx + dy * dy)
 
                     if (d > 0.2f && !enemy.hasLostTargetInAggro) {
-                        enemy.pos.x += (dx / d) * speed * dt
-                        enemy.pos.y += (dy / d) * speed * dt
-                        enemy.directionAngle = atan2(dy, dx)
+                        moveEnemy(enemy, dx, dy, d, speed * dt, levelMap)
                     } else {
                         if (!enemy.hasLostTargetInAggro) {
                             enemy.hasLostTargetInAggro = true

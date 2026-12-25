@@ -30,7 +30,7 @@ class CombatSystemTest {
             isSneaking = false
         )
         val enemy = Enemy(
-            id = "e1",
+            id = "e1", name = "Test sentry",
             pos = Point3D(5.5f, 5.5f, 1f),
             health = 100f,
             maxHealth = 100f
@@ -61,7 +61,7 @@ class CombatSystemTest {
             energy = 5f
         )
         val enemy = Enemy(
-            id = "e1",
+            id = "e1", name = "Test sentry",
             pos = Point3D(5.5f, 5.5f, 1f),
             health = 100f
         )
@@ -89,7 +89,7 @@ class CombatSystemTest {
             health = 100f
         )
         val enemy = Enemy(
-            id = "e1",
+            id = "e1", name = "Test sentry",
             pos = Point3D(10.5f, 10.5f, 1f),
             health = 100f
         )
