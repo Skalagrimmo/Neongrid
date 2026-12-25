@@ -18,33 +18,30 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
     var screenWidth = 1
     var screenHeight = 1
 
-    // Game State References
-    var currentZLevel = 0
-    var levelMap: GameLevelMap? = null
-    var gameLevels = mapOf<Int, GameLevelMap>()
-    var player = Player()
-    var renderPlayerX = 0f
-    var renderPlayerY = 0f
-    var enemies = emptyList<Enemy>()
-    var enemyRenderPosMap = mapOf<String, Offset>()
-    var noiseRipples = emptyList<NoiseRipple>()
-    var projectiles = emptyList<Pair<Point3D, Point3D>>()
-    var exploredArray: Array<BooleanArray>? = null
-    var isTacticalOverlayActive = false
-    var lastMoveX = 0f
-    var lastMoveY = 0f
-    var tileWidth = 72f
-    var zHeightOffset = 50f
-    var renderCamX = 0f
-    var renderCamY = 0f
-    var isLowSpecMode = false
-    var gbcSettings = GbcGraphicsSettings()
+    // Publish one detached, coherent render snapshot; read on the GL thread only.
+    data class Frame(
+        val currentZLevel: Int, val levelMap: GameLevelMap?, val player: Player,
+        val renderPlayerX: Float, val renderPlayerY: Float,
+        val enemies: List<Enemy>, val enemyRenderPosMap: Map<String, Offset>,
+        val noiseRipples: List<NoiseRipple>, val projectiles: List<Pair<Point3D, Point3D>>,
+        val exploredArray: Array<BooleanArray>?, val isTacticalOverlayActive: Boolean,
+        val lastMoveX: Float, val lastMoveY: Float, val tileWidth: Float,
+        val zHeightOffset: Float, val renderCamX: Float, val renderCamY: Float,
+        val isLowSpecMode: Boolean, val gbcSettings: GbcGraphicsSettings
+    )
+    @Volatile private var pending: Frame? = null
+    @Volatile var measuredFps: Int = 0
+        private set
+    private var frameCount = 0
+    private var measureStart = 0L
+
+    fun submit(frame: Frame) { pending = frame }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES30.glClearColor(
-            gbcSettings.palette.bgDark.red,
-            gbcSettings.palette.bgDark.green,
-            gbcSettings.palette.bgDark.blue,
+            (pending?.gbcSettings ?: GbcGraphicsSettings()).palette.bgDark.red,
+            (pending?.gbcSettings ?: GbcGraphicsSettings()).palette.bgDark.green,
+            (pending?.gbcSettings ?: GbcGraphicsSettings()).palette.bgDark.blue,
             1.0f
         )
         batch.initGL()
@@ -57,6 +54,33 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val frame = pending ?: return
+        val now = System.nanoTime()
+        if (measureStart == 0L) measureStart = now
+        frameCount++
+        if (now - measureStart >= 1_000_000_000L) {
+            measuredFps = (frameCount * 1_000_000_000.0 / (now - measureStart)).toInt()
+            frameCount = 0
+            measureStart = now
+        }
+        val currentZLevel = frame.currentZLevel
+        val levelMap = frame.levelMap
+        val player = frame.player
+        val renderPlayerX = frame.renderPlayerX
+        val renderPlayerY = frame.renderPlayerY
+        val enemies = frame.enemies
+        val enemyRenderPosMap = frame.enemyRenderPosMap
+        val noiseRipples = frame.noiseRipples
+        val projectiles = frame.projectiles
+        val exploredArray = frame.exploredArray
+        val isTacticalOverlayActive = frame.isTacticalOverlayActive
+        val lastMoveX = frame.lastMoveX
+        val lastMoveY = frame.lastMoveY
+        val tileWidth = frame.tileWidth
+        val zHeightOffset = frame.zHeightOffset
+        val renderCamX = frame.renderCamX
+        val renderCamY = frame.renderCamY
+        val gbcSettings = frame.gbcSettings
         val palette = gbcSettings.palette
         GLES30.glClearColor(palette.bgDark.red, palette.bgDark.green, palette.bgDark.blue, 1.0f)
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
@@ -98,7 +122,7 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
                 val tile = map.getTile(x, y)
                 if (tile == TileType.EMPTY || tile == TileType.WALL) continue
 
-                val iso = toIso(x.toFloat(), y.toFloat(), currentZLevel.toFloat())
+                val iso = toIso(x + 0.5f, y + 0.5f, currentZLevel.toFloat())
                 if (!isVisibleOnScreen(iso)) continue
 
                 val tileColor = when (tile) {
@@ -114,7 +138,7 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
 
                 batch.drawIsoDiamond(iso.x, iso.y, halfW, halfH, tileColor, strokeColor, 1.2f)
 
-                if (gbcSettings.isPixelDitherEnabled && (x + y) % 2 == 0) {
+                if (!frame.isLowSpecMode && gbcSettings.isPixelDitherEnabled && (x + y) % 2 == 0) {
                     batch.drawCircle(iso.x, iso.y, 2f, palette.wallAccent.copy(alpha = 0.4f), 8, true)
                 }
 
@@ -132,6 +156,7 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
         // 2. Enemy Vision Cones & Sound Ripples
         for (enemy in enemies) {
             if (enemy.isDead || enemy.pos.z.toInt() != currentZLevel) continue
+            if (exp?.getOrNull(enemy.pos.x.toInt())?.getOrNull(enemy.pos.y.toInt()) == false) continue
             val ePos = enemyRenderPosMap[enemy.id] ?: Offset(enemy.pos.x, enemy.pos.y)
             val eIso = toIso(ePos.x, ePos.y, enemy.pos.z)
 
@@ -161,15 +186,15 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
         }
 
         // 3. Interleaved Depth-Sorted Pass (Walls, Player, Enemies)
-        val playerGridX = kotlin.math.round(renderPlayerX).toInt()
-        val playerGridY = kotlin.math.round(renderPlayerY).toInt()
+        val playerGridX = renderPlayerX.toInt()
+        val playerGridY = renderPlayerY.toInt()
 
         val activeEnemiesByTile = mutableMapOf<Pair<Int, Int>, MutableList<Enemy>>()
         for (enemy in enemies) {
-            if (!enemy.isDead && enemy.pos.z.toInt() == currentZLevel) {
+            if (!enemy.isDead && enemy.pos.z.toInt() == currentZLevel && exp?.getOrNull(enemy.pos.x.toInt())?.getOrNull(enemy.pos.y.toInt()) != false) {
                 val ePos = enemyRenderPosMap[enemy.id] ?: Offset(enemy.pos.x, enemy.pos.y)
-                val ex = kotlin.math.round(ePos.x).toInt()
-                val ey = kotlin.math.round(ePos.y).toInt()
+                val ex = ePos.x.toInt()
+                val ey = ePos.y.toInt()
                 activeEnemiesByTile.getOrPut(Pair(ex, ey)) { mutableListOf() }.add(enemy)
             }
         }
@@ -180,11 +205,11 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
             for (x in 0..sum) {
                 val y = sum - x
                 if (x in 0 until map.width && y in 0 until map.height) {
-                    val tileIso = toIso(x.toFloat(), y.toFloat(), currentZLevel.toFloat())
+                    val tileIso = toIso(x + 0.5f, y + 0.5f, currentZLevel.toFloat())
                     val inView = isVisibleOnScreen(tileIso, 180f)
 
                     // Draw 3D Wall Block
-                    if (inView && map.getTile(x, y) == TileType.WALL) {
+                    if (inView && exp?.getOrNull(x)?.getOrNull(y) != false && map.getTile(x, y) == TileType.WALL) {
                         batch.drawIsoCube(
                             tileIso.x, tileIso.y,
                             halfW, halfH,
@@ -196,7 +221,7 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
                             strokeWidth = 1.5f
                         )
 
-                        if (gbcSettings.isPixelDitherEnabled) {
+                        if (!frame.isLowSpecMode && gbcSettings.isPixelDitherEnabled) {
                             batch.drawCircle(tileIso.x, tileIso.y - wallHeight, 2f, palette.wallAccent.copy(alpha = 0.4f), 8, true)
                         }
                     }
@@ -287,7 +312,7 @@ class GlIsoRenderer : GLSurfaceView.Renderer {
         // 4. Projectiles
         for (proj in projectiles) {
             val pIso = toIso(proj.first.x, proj.first.y, proj.first.z)
-            if (isVisibleOnScreen(pIso)) {
+            if (proj.first.z.toInt() == currentZLevel && isVisibleOnScreen(pIso)) {
                 batch.drawCircle(pIso.x, pIso.y - 10f, 6f, palette.wallAccent, 12, true)
             }
         }

@@ -21,6 +21,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.sqrt
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -125,7 +128,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // Active Game Entities & State
-    var player by mutableStateOf(Player())
+    var player by mutableStateOf(Player(), androidx.compose.runtime.neverEqualPolicy())
         private set
 
     var exploredTiles by mutableStateOf(mutableMapOf<Int, Set<String>>())
@@ -232,6 +235,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     private val gameLoopController = GameLoopController()
+    private var foreground = true
+    var isSaveReady by mutableStateOf(false)
+        private set
+    private val saves = Channel<com.example.data.PlayerSaveState>(Channel.CONFLATED)
+    private var lastCheckpoint = 0L
+    private val waypoints = ArrayDeque<Point3D>()
 
     var lastMoveX: Float = 1.0f
         private set
@@ -274,57 +283,100 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun changeScreen(screen: Screen) {
-        screenStateController.changeTo(screen)
-        if (screen == Screen.PLAY && !gameLoopController.isRunning) {
-            startGameLoop()
-        } else if (screen != Screen.PLAY) {
-            stopGameLoop()
+        if (screen == Screen.PLAY && !isSaveReady) return
+        if (currentScreen == Screen.PLAY && screen != Screen.PLAY) {
+            waypoints.clear()
+            if (!isGameOver) saveGameProgress()
         }
+        screenStateController.changeTo(screen)
+        syncGameLoop()
+    }
+
+    private fun syncGameLoop() {
+        if (foreground && currentScreen == Screen.PLAY && !isGameOver && !isGameWon) {
+            if (!gameLoopController.isRunning) startGameLoop()
+        } else stopGameLoop()
+    }
+
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (!active) {
+            waypoints.clear()
+            if (currentScreen == Screen.PLAY && !isGameOver) saveGameProgress()
+        }
+        syncGameLoop()
     }
 
     private fun observeSaveState() {
         viewModelScope.launch {
-            repository.saveState.collect { save ->
-                save?.let {
-                    val restored = PlayerSaveStateMapper.restore(it, player)
+            // Read only once. A local write must never replace the live game session.
+            try {
+                val save = repository.saveState.first()
+                if (save != null) {
+                    val restored = PlayerSaveStateMapper.restore(save, Player())
+                    levelManager.restoreChanges(save.mapChanges)
                     currentZLevel = restored.currentZLevel
                     player = restored.player
+                    if (movementSystem.checkCollisionAt(player.pos.x, player.pos.y, currentZLevel)) {
+                        currentZLevel = 1
+                        player.pos = Point3D(2.5f, 2.5f, 1f)
+                    }
+                    if (player.health <= 0f) {
+                        player.health = player.maxHealth
+                        player.energy = player.maxEnergy
+                    }
                     skillNodes = restored.skillNodes
                     exploredTiles = restored.exploredTiles
+                    currentScore = save.highScore
                     updateExplorationAtPlayer(force = true)
-
-                    logToConsole("SAVE RESTORED: CLVL ${it.level} | POS (${it.playerPosX.toInt()},${it.playerPosY.toInt()},Z=${it.currentZLevel})")
+                    logToConsole("SAVE RESTORED: CLVL ${save.level}")
+                }
+            } catch (ex: Exception) {
+                if (ex is CancellationException) throw ex
+                logToConsole("SAVE READ ERROR")
+            } finally {
+                isSaveReady = true
+            }
+        }
+        viewModelScope.launch {
+            for (save in saves) {
+                try { repository.saveGame(save) }
+                catch (ex: Exception) {
+                    if (ex is CancellationException) throw ex
+                    logToConsole("SAVE WRITE ERROR")
                 }
             }
         }
     }
 
     fun saveGameProgress() {
-        viewModelScope.launch {
-            val save = PlayerSaveStateMapper.toSaveState(
-                player = player,
-                currentZLevel = currentZLevel,
-                currentScore = currentScore,
-                exploredTiles = exploredTiles
-            )
-            repository.saveGame(save)
-            logToConsole("ROOM DB PERSISTED: POS & QUEST & INVENTORY")
-        }
+        if (!isSaveReady || isGameOver) return
+        val save = PlayerSaveStateMapper.toSaveState(player, currentZLevel, currentScore, exploredTiles)
+            .copy(mapChanges = levelManager.serializeChanges())
+        saves.trySend(save)
+        lastCheckpoint = System.nanoTime() / 1_000_000L
+    }
+
+    private fun checkpointMovement() {
+        if (System.nanoTime() / 1_000_000L - lastCheckpoint >= 2000L) saveGameProgress()
+    }
+
+    fun startNewRun() {
+        if (!isSaveReady) return
+        player = Player()
+        skillNodes = SkillNode.getSkillTree()
+        resetGameEntities()
+        saveGameProgress()
+        changeScreen(Screen.PLAY)
     }
 
     fun resetSaveData() {
-        viewModelScope.launch {
-            repository.clearSave()
-            player = Player()
-            skillNodes = SkillNode.getSkillTree()
-            exploredTiles = mutableMapOf()
-            lastExploredGridX = -1
-            lastExploredGridY = -1
-            lastExploredZ = -1
-            saveGameProgress()
-            resetGameEntities()
-            logToConsole("ROOM DB SAVES RESET")
-        }
+        if (!isSaveReady) return
+        player = Player()
+        skillNodes = SkillNode.getSkillTree()
+        resetGameEntities()
+        saveGameProgress()
+        logToConsole("ROOM DB SAVES RESET")
     }
 
     fun logToConsole(message: String) {
@@ -351,23 +403,41 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetGameEntities() {
+        stopGameLoop()
+        waypoints.clear()
         isGameOver = false
         isGameWon = false
         currentZLevel = 1
         currentScore = 0
         isHackingActive = false
+        hackProgress = 0f
+        hackTerminalPos = null
+        clearAction()
+        isOverclockActive = false
+        overclockTimer = 0f
+        overclockCooldown = 0f
+        player.isInvisible = false
+        player.invisibleTimer = 0f
+        player.isSneaking = false
+        player.quest = Quest()
+        exploredTiles = mutableMapOf()
+        lastExploredGridX = -1
+        lastExploredGridY = -1
+        lastExploredZ = -1
         enemies.clear()
         noiseRipples.clear()
         activeProjectiles.clear()
         levelManager.generateLevels()
 
-        player.pos = Point3D(2f, 2f, 1f)
+        player.pos = Point3D(2.5f, 2.5f, 1f)
         player.health = 100f + player.equippedCore.statBoostHealth
         player.maxHealth = 100f + player.equippedCore.statBoostHealth
         player.energy = 80f + player.equippedCore.statBoostEnergy
         player.maxEnergy = 80f + player.equippedCore.statBoostEnergy
 
         spawnEnemiesForLevel()
+        updateExplorationAtPlayer(force = true)
+        player = player.copy()
         logToConsole("ENTITIES REPOPULATED ON GRID")
     }
 
@@ -449,12 +519,16 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun updateGameEntities(dt: Float) {
-        if (isGameOver || isGameWon) return
+        if (isGameOver || isGameWon || !foreground) return
+        advanceWaypoint(dt)
 
         // 1. Process Active Projectiles
         val processedProjectiles = combatSystem.processProjectiles(activeProjectiles, enemies, player, currentZLevel, dt)
-        activeProjectiles.clear()
-        activeProjectiles.addAll(processedProjectiles)
+        if (activeProjectiles.isNotEmpty() || processedProjectiles.isNotEmpty()) {
+            activeProjectiles.clear()
+            activeProjectiles.addAll(processedProjectiles)
+        }
+        if (isGameOver) return
 
         // 2. Process Noise Ripples
         val nextRipples = mutableListOf<NoiseRipple>()
@@ -464,8 +538,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 nextRipples.add(ripple)
             }
         }
-        noiseRipples.clear()
-        noiseRipples.addAll(nextRipples)
+        if (noiseRipples.size != nextRipples.size) {
+            noiseRipples.clear()
+            noiseRipples.addAll(nextRipples)
+        }
 
         // 3. Process Invisibility
         if (player.isInvisible) {
@@ -487,6 +563,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        if (isGameOver) return
+
         // 5. Active Hacking
         if (isHackingActive) {
             hackProgress += dt * 0.35f
@@ -495,21 +573,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 hackProgress = 0f
                 val hPos = hackTerminalPos
                 if (hPos != null) {
-                    val map = levelManager.getLevelMap(currentZLevel)
-                    if (map != null) {
-                        for (dx in -1..1) {
-                            for (dy in -1..1) {
-                                val tx = hPos.x + dx
-                                val ty = hPos.y + dy
-                                if (map.getTile(tx, ty) == TileType.LASER_GRID) {
-                                    map.setTile(tx, ty, TileType.FLOOR)
-                                    player.credits += 25
-                                    currentScore += 100
-                                    logToConsole("LASER GATE OFF: SYSTEM OVERRIDDEN")
-                                    logToConsole("CREDITS COLLECTED: +25C")
-                                }
-                            }
-                        }
+                    hackTerminalPos = null
+                    val opened = levelManager.hackTerminal(hPos) ?: return
+                    if (opened > 0) {
+                        player.credits += opened * 25
+                        currentScore += opened * 100
+                        logToConsole("LASER GATE OFF: $opened SYSTEMS OVERRIDDEN")
                     }
 
                     // Update Active Quest Progress
@@ -552,8 +621,41 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         player = player.copy()
     }
 
+    fun navigateTo(target: GridPos) {
+        if (isGameOver || isGameWon || isHackingActive || currentScreen != Screen.PLAY || target.z != currentZLevel) return
+        val map = levelManager.getLevelMap(target.z) ?: return
+        if (!map.getTile(target.x,target.y).isWalkable) return
+        val goal = Point3D(target.x+0.5f, target.y+0.5f, target.z.toFloat())
+        val path = stealthAiSystem.findGridPath(player.pos, goal, map)
+        waypoints.clear()
+        if (path.isEmpty()) {
+            logToConsole("ROUTE BLOCKED")
+            return
+        }
+        waypoints.addAll(path)
+    }
+
+    private fun advanceWaypoint(dt: Float) {
+        if (isHackingActive || waypoints.isEmpty()) return
+        val goal = waypoints.first()
+        if (goal.z.toInt() != currentZLevel) { waypoints.clear(); return }
+        val dx = goal.x - player.pos.x
+        val dy = goal.y - player.pos.y
+        val distance = sqrt(dx * dx + dy * dy)
+        if (distance < 0.08f) { waypoints.removeFirst(); return }
+        val amount = minOf(distance / player.getSpeed(), dt * 60f)
+        val before = player.pos.copy()
+        moveInternal(dx / distance * amount, dy / distance * amount)
+        if (dt > 0f && player.pos.distanceTo(before) < 0.0001f) waypoints.clear()
+    }
+
     fun movePlayer(dx: Float, dy: Float) {
-        if (isGameOver || isGameWon || isHackingActive) return
+        waypoints.clear()
+        moveInternal(dx,dy)
+    }
+
+    private fun moveInternal(dx: Float, dy: Float) {
+        if (isGameOver || isGameWon || isHackingActive || currentScreen != Screen.PLAY || !foreground) return
 
         val res = movementSystem.processPlayerMove(player, currentZLevel, dx, dy, noiseRipples)
         if (res.moved) {
@@ -572,7 +674,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 currentZLevel = res.newZLevel!!
             }
             updateExplorationAtPlayer()
-            saveGameProgress()
+            checkpointMovement()
+            player = player.copy()
         }
     }
 
@@ -676,13 +779,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun executeSelectedGridAction(target: GridPos) {
         when (activeGridAction) {
             GridActionType.MOVE -> {
-                val dx = target.x - player.pos.x
-                val dy = target.y - player.pos.y
-                movePlayer(dx, dy)
+                navigateTo(target)
                 logToConsole("GRID MOVE EXECUTED -> (${target.x}, ${target.y})")
             }
             GridActionType.ATTACK -> {
-                executeAttack()
+                val enemy = enemies.firstOrNull { !it.isDead && it.pos.z.toInt()==target.z && it.pos.x.toInt()==target.x && it.pos.y.toInt()==target.y }
+                if (enemy != null) executeAttack(enemy.id) else logToConsole("NO HOSTILE ON SELECTED TILE")
             }
             GridActionType.HACK -> {
                 executeInteract()
@@ -697,13 +799,14 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         hoveredTargetTile = null
     }
 
-    fun executeAttack() {
-        if (isGameOver || isGameWon || isHackingActive) return
-        combatSystem.executeAttack(player, enemies, currentZLevel, lastMoveX, lastMoveY, activeProjectiles, noiseRipples)
+    fun executeAttack(targetId: String? = null) {
+        if (isGameOver || isGameWon || isHackingActive || currentScreen != Screen.PLAY || !foreground) return
+        waypoints.clear()
+        combatSystem.executeAttack(player, enemies, currentZLevel, lastMoveX, lastMoveY, activeProjectiles, noiseRipples, targetId)
     }
 
     fun executeInteract() {
-        if (isGameOver || isGameWon || isHackingActive) return
+        if (isGameOver || isGameWon || isHackingActive || currentScreen != Screen.PLAY || !foreground) return
 
         val map = levelManager.getLevelMap(currentZLevel) ?: return
         val currentTile = map.getTile(player.pos.x.toInt(), player.pos.y.toInt())
@@ -714,7 +817,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 player.pos.z = currentZLevel.toFloat()
                 AudioManager.playLadder(ascending = true)
                 logToConsole("ASCENDING SHAFT TO LEVEL Z=$currentZLevel")
+                waypoints.clear()
+                activeProjectiles.clear()
                 updateExplorationAtPlayer()
+                saveGameProgress()
                 return
             }
         } else if (currentTile == TileType.LADDER_DOWN) {
@@ -723,7 +829,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 player.pos.z = currentZLevel.toFloat()
                 AudioManager.playLadder(ascending = false)
                 logToConsole("DESCENDING SHAFT TO LEVEL Z=$currentZLevel")
+                waypoints.clear()
+                activeProjectiles.clear()
                 updateExplorationAtPlayer()
+                saveGameProgress()
                 return
             }
         }
@@ -738,6 +847,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 val tile = map.getTile(tx, ty)
 
                 if (tile == TileType.TERMINAL) {
+                    waypoints.clear()
                     isHackingActive = true
                     hackProgress = 0f
                     hackTerminalPos = GridPos(tx, ty, currentZLevel)
@@ -751,6 +861,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                         return
                     }
                 } else if (tile == TileType.EXIT_PORTAL && currentZLevel == 3) {
+                    if (!player.quest.isCompleted) {
+                        logToConsole("EXTRACTION LOCKED: HACK ${player.quest.targetCount - player.quest.currentProgress} MORE TERMINALS")
+                        return
+                    }
                     isGameWon = true
                     stopGameLoop()
                     player.credits += 200
@@ -766,7 +880,12 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun triggerActiveSkill(skillId: String) {
+        if (currentScreen != Screen.PLAY || isGameOver || isGameWon || isHackingActive || !foreground) return
+        waypoints.clear()
         combatSystem.triggerActiveSkill(skillId, player, enemies, currentZLevel, lastMoveX, lastMoveY)
+        updateExplorationAtPlayer()
+        saveGameProgress()
+        player = player.copy()
     }
 
     fun buySkill(skillId: String) {
@@ -1032,7 +1151,6 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             lastExploredGridX = triple.first
             lastExploredGridY = triple.second
             lastExploredZ = triple.third
-            saveGameProgress()
         }
     }
 

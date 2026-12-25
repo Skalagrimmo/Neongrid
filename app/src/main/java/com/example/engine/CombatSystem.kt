@@ -20,6 +20,10 @@ class CombatSystem(private val levelManager: LevelManager) {
         logListener?.onLog(msg)
     }
 
+    private val sight = StealthAiSystem()
+    private fun visible(from: Point3D, to: Point3D, z: Int): Boolean =
+        levelManager.getLevelMap(z)?.let { sight.hasLineOfSight(from, to, it) } == true
+
     fun processProjectiles(
         projectiles: List<Pair<Point3D, Point3D>>,
         enemies: List<Enemy>,
@@ -31,14 +35,15 @@ class CombatSystem(private val levelManager: LevelManager) {
         for (p in projectiles) {
             val pos = p.first
             val vel = p.second
+            if (pos.z.toInt() != currentZLevel || !pos.x.isFinite() || !pos.y.isFinite()) continue
             val nextX = pos.x + vel.x * 20f * dt
             val nextY = pos.y + vel.y * 20f * dt
             val nextPos = Point3D(nextX, nextY, pos.z)
 
             val map = levelManager.getLevelMap(currentZLevel) ?: continue
             val tile = map.getTile(nextX.toInt(), nextY.toInt())
-            if (tile == TileType.WALL || tile == TileType.EMPTY) {
-                detonateExplosionAt(nextPos, enemies, player)
+            if (!tile.isWalkable) {
+                if (tile == TileType.BARREL_EXPLOSIVE) detonateExplosionAt(nextPos, enemies, player)
                 continue
             }
 
@@ -76,7 +81,8 @@ class CombatSystem(private val levelManager: LevelManager) {
         lastMoveX: Float,
         lastMoveY: Float,
         activeProjectiles: MutableList<Pair<Point3D, Point3D>>,
-        noiseRipples: MutableList<NoiseRipple>
+        noiseRipples: MutableList<NoiseRipple>,
+        targetId: String? = null
     ) {
         val cost = 12f
         if (player.energy < cost) {
@@ -93,7 +99,8 @@ class CombatSystem(private val levelManager: LevelManager) {
             var dirX = lastMoveX
             var dirY = lastMoveY
 
-            val nearest = enemies.filter { !it.isDead && it.pos.z.toInt() == currentZLevel }.minByOrNull { it.pos.distanceTo(player.pos) }
+            val targets = enemies.filter { !it.isDead && it.pos.z.toInt() == currentZLevel && visible(player.pos,it.pos,currentZLevel) }
+            val nearest = targets.firstOrNull { it.id == targetId } ?: targets.minByOrNull { it.pos.distanceTo(player.pos) }
             if (nearest != null) {
                 val dx = nearest.pos.x - player.pos.x
                 val dy = nearest.pos.y - player.pos.y
@@ -104,6 +111,7 @@ class CombatSystem(private val levelManager: LevelManager) {
                 }
             }
 
+            if (abs(dirX)+abs(dirY)<0.001f) dirX = 1f
             activeProjectiles.add(Pair(player.pos.copy(), Point3D(dirX, dirY, 0f)))
             AudioManager.playLaser()
             log("PLASMA CHARGE FIRED")
@@ -114,7 +122,7 @@ class CombatSystem(private val levelManager: LevelManager) {
                 if (enemy.isDead || enemy.pos.z.toInt() != currentZLevel) continue
 
                 val dist = enemy.pos.distanceTo(player.pos)
-                if (dist < 1.6f) {
+                if (dist < 1.6f && visible(player.pos,enemy.pos,currentZLevel) && (targetId == null || enemy.id == targetId)) {
                     val angleDiff = abs(enemy.directionAngle - atan2(enemy.pos.y - player.pos.y, enemy.pos.x - player.pos.x))
                     val isBackstab = player.isSneaking && (angleDiff < 1.0f || angleDiff > 2 * PI - 1.0f)
                     val mult = if (isBackstab) {
@@ -225,10 +233,10 @@ class CombatSystem(private val levelManager: LevelManager) {
                 val map = levelManager.getLevelMap(currentZLevel) ?: return
                 val oldX = player.pos.x
                 val oldY = player.pos.y
-                val targetX = (oldX + lastMoveX * 3.2f).coerceIn(1f, 18f)
-                val targetY = (oldY + lastMoveY * 3.2f).coerceIn(1f, 18f)
+                val targetX = (oldX + lastMoveX * 3.2f).coerceIn(1f, map.width-1.5f)
+                val targetY = (oldY + lastMoveY * 3.2f).coerceIn(1f, map.height-1.5f)
 
-                if (map.getTile(targetX.toInt(), targetY.toInt()).isWalkable) {
+                if (map.getTile(targetX.toInt(), targetY.toInt()).isWalkable && visible(player.pos,Point3D(targetX,targetY,player.pos.z),currentZLevel) && !MovementSystem(levelManager).checkCollisionAt(targetX,targetY,currentZLevel)) {
                     player.pos.x = targetX
                     player.pos.y = targetY
                     AudioManager.playBackstab()
@@ -276,7 +284,7 @@ class CombatSystem(private val levelManager: LevelManager) {
                     if (!enemy.isDead && enemy.pos.z.toInt() == currentZLevel) {
                         enemy.alertState = AlertState.SUSPICIOUS
                         enemy.alertMeter = 10f
-                        enemy.attackCooldown = 200
+                        enemy.attackCooldown = 3333
                     }
                 }
                 AudioManager.playAlert()

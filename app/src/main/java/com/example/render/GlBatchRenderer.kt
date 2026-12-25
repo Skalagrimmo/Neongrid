@@ -99,6 +99,8 @@ class GlBatchRenderer {
         GLES30.glAttachShader(program, vertexShader)
         GLES30.glAttachShader(program, fragmentShader)
         GLES30.glLinkProgram(program)
+        GLES30.glDeleteShader(vertexShader)
+        GLES30.glDeleteShader(fragmentShader)
 
         uProjectionLoc = GLES30.glGetUniformLocation(program, "uProjection")
         uEnableScanlinesLoc = GLES30.glGetUniformLocation(program, "uEnableScanlines")
@@ -176,12 +178,12 @@ class GlBatchRenderer {
 
         // VBO Orphan streaming to prevent CPU-GPU pipeline stalls
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, vboId)
-        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, maxVertices * vertexStrideBytes, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, currentVertexCount * vertexStrideBytes, null, GLES30.GL_DYNAMIC_DRAW)
         GLES30.glBufferSubData(GLES30.GL_ARRAY_BUFFER, 0, currentVertexCount * vertexStrideBytes, vertexByteBuffer)
 
         // EBO Orphan streaming
         GLES30.glBindBuffer(GLES30.GL_ELEMENT_ARRAY_BUFFER, eboId)
-        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, maxIndices * 2, null, GLES30.GL_DYNAMIC_DRAW)
+        GLES30.glBufferData(GLES30.GL_ELEMENT_ARRAY_BUFFER, currentIndexCount * 2, null, GLES30.GL_DYNAMIC_DRAW)
         GLES30.glBufferSubData(GLES30.GL_ELEMENT_ARRAY_BUFFER, 0, currentIndexCount * 2, indexShortBuffer)
 
         // Draw indexed primitives

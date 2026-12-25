@@ -159,6 +159,11 @@ fun IsometricGridNavigationCanvas(
     val levelMap = viewModel.gameLevels[viewModel.currentZLevel] ?: return
     val currentZ = viewModel.currentZLevel
 
+    val latestCamX by rememberUpdatedState(renderCamX)
+    val latestCamY by rememberUpdatedState(renderCamY)
+    val currentPlayer by rememberUpdatedState(player)
+    val directMove by rememberUpdatedState(onDirectMovementVector)
+    val navigate by rememberUpdatedState(onNavigateWaypoint)
     val halfW = tileWidth / 2f
     val halfH = (tileWidth / 1.8f) / 2f
 
@@ -225,11 +230,11 @@ fun IsometricGridNavigationCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("isometric_grid_canvas")
-                .pointerInput(levelMap, player.pos, navMode, currentZ) {
+                .pointerInput(levelMap, navMode, currentZ) {
                     detectTapGestures(
                         onTap = { tapOffset ->
-                            val centerOffsetX = size.width / 2f - renderCamX
-                            val centerOffsetY = size.height / 2f - renderCamY
+                            val centerOffsetX = size.width / 2f - latestCamX
+                            val centerOffsetY = size.height / 2f - latestCamY
 
                             val worldPoint = IsoProjectionEngine.screenToWorld(
                                 touchOffset = tapOffset,
@@ -241,8 +246,8 @@ fun IsometricGridNavigationCanvas(
                                 zHeightOffset = zHeightOffset
                             )
 
-                            val gridX = worldPoint.x.toInt()
-                            val gridY = worldPoint.y.toInt()
+                            val gridX = floor(worldPoint.x).toInt()
+                            val gridY = floor(worldPoint.y).toInt()
 
                             if (gridX in 0 until levelMap.width && gridY in 0 until levelMap.height) {
                                 val targetTile = GridPos(gridX, gridY, currentZ)
@@ -253,6 +258,10 @@ fun IsometricGridNavigationCanvas(
 
                                 SoundManager.playMenuClick()
 
+                                if (viewModel.activeGridAction != GridActionType.NONE) {
+                                    viewModel.setHoveredTile(targetTile)
+                                    return@detectTapGestures
+                                }
                                 // Check if enemy tapped
                                 val tappedEnemy = enemies.firstOrNull {
                                     it.pos.z.toInt() == currentZ && !it.isDead &&
@@ -263,21 +272,18 @@ fun IsometricGridNavigationCanvas(
                                     onTargetLock?.invoke(tappedEnemy)
                                     viewModel.logToConsole("TARGET ACQUIRED: ${tappedEnemy.name} [(${tappedEnemy.pos.x.toInt()}, ${tappedEnemy.pos.y.toInt()})]")
                                     if (navMode == IsoTouchNavigationMode.ATTACK_TARGETING) {
-                                        viewModel.executeAttack()
+                                        viewModel.executeAttack(tappedEnemy.id)
                                     }
                                 } else {
-                                    onNavigateWaypoint?.invoke(targetTile)
                                     if (navMode == IsoTouchNavigationMode.TAP_TO_MOVE || navMode == IsoTouchNavigationMode.TACTICAL_HYBRID) {
-                                        val dx = (gridX + 0.5f) - player.pos.x
-                                        val dy = (gridY + 0.5f) - player.pos.y
-                                        viewModel.movePlayer(dx, dy)
+                                        navigate?.invoke(targetTile) ?: viewModel.navigateTo(targetTile)
                                     }
                                 }
                             }
                         },
                         onDoubleTap = { tapOffset ->
-                            val centerOffsetX = size.width / 2f - renderCamX
-                            val centerOffsetY = size.height / 2f - renderCamY
+                            val centerOffsetX = size.width / 2f - latestCamX
+                            val centerOffsetY = size.height / 2f - latestCamY
 
                             val worldPoint = IsoProjectionEngine.screenToWorld(
                                 touchOffset = tapOffset,
@@ -290,17 +296,17 @@ fun IsometricGridNavigationCanvas(
                             )
 
                             // Double tap triggers tactical blink dash towards coordinate
-                            val dx = worldPoint.x - player.pos.x
-                            val dy = worldPoint.y - player.pos.y
-                            viewModel.dash()
-                            viewModel.movePlayer(dx * 1.5f, dy * 1.5f)
+                            val dx = worldPoint.x - currentPlayer.pos.x
+                            val dy = worldPoint.y - currentPlayer.pos.y
+                            val length = sqrt(dx*dx+dy*dy)
+                            if (length > 0.01f) viewModel.dash(dx/length*2.5f, dy/length*2.5f)
                             touchRippleOrigin = tapOffset
                             rippleTrigger = System.currentTimeMillis()
                             viewModel.logToConsole("TACTICAL DASH DIRECTED TO ISOMETRIC COORD [${worldPoint.x.toInt()}, ${worldPoint.y.toInt()}]")
                         },
                         onLongPress = { tapOffset ->
-                            val centerOffsetX = size.width / 2f - renderCamX
-                            val centerOffsetY = size.height / 2f - renderCamY
+                            val centerOffsetX = size.width / 2f - latestCamX
+                            val centerOffsetY = size.height / 2f - latestCamY
 
                             val worldPoint = IsoProjectionEngine.screenToWorld(
                                 touchOffset = tapOffset,
@@ -350,15 +356,16 @@ fun IsometricGridNavigationCanvas(
                                     sensitivityMultiplier = 1.25f
                                 )
 
-                                onDirectMovementVector?.invoke(worldDx, worldDy)
-                                viewModel.movePlayer(worldDx.coerceIn(-1.5f, 1.5f), worldDy.coerceIn(-1.5f, 1.5f))
+                                val dx = worldDx.coerceIn(-1.5f,1.5f)
+                                val dy = worldDy.coerceIn(-1.5f,1.5f)
+                                directMove?.invoke(dx,dy) ?: viewModel.movePlayer(dx,dy)
                             }
                         }
                     )
                 }
         ) {
-            val centerOffsetX = size.width / 2f - renderCamX
-            val centerOffsetY = size.height / 2f - renderCamY
+            val centerOffsetX = size.width / 2f - latestCamX
+            val centerOffsetY = size.height / 2f - latestCamY
 
             fun toIso(x: Float, y: Float, z: Float = currentZ.toFloat(), elev: Float = 0f): Offset {
                 return IsoProjectionEngine.worldToScreen(
